@@ -14,6 +14,7 @@
  * 条目 pending 并让 web boot 失败）。服务一律运行时 ctx.get。
  */
 import React from 'react'
+import { createPortal } from 'react-dom'
 
 const API = '/dsh-peak-scheduler'
 const LABEL = '峰谷调度'
@@ -188,6 +189,25 @@ function BoltIcon({ size = 15 }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// 弹窗挂载点
+// ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * 把弹窗挂到 document.body。
+ *
+ * DSH 在已有会话（active 阶段）会给输入区外层 `.composerSeat` 设
+ * `will-change: transform`，它因此成为 `position: fixed` 后代的 containing
+ * block。弹窗如果直接渲染在 `conversation.input.right` 槽位里，`inset: 0` 的
+ * 遮罩只会覆盖输入框那一小块：弹窗错位、被视口裁掉，还会把对话滚动区撑出
+ * 一大片空白，必须往下滚才能操作。DSH 也明确要求 composer 内的 fixed 浮层
+ * 一律 portal 到 document.body。
+ */
+function Portal({ children }) {
+  if (typeof document === 'undefined' || !document.body) return children === undefined ? null : children
+  return createPortal(children, document.body)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // 请求
 // ─────────────────────────────────────────────────────────────────────────
 
@@ -351,7 +371,7 @@ function PeakComposerButton(props) {
     label,
   )
 
-  const dialog = !open
+  const dialogContent = !open
     ? null
     : React.createElement(
         'div',
@@ -418,6 +438,8 @@ function PeakComposerButton(props) {
           ),
         ),
       )
+
+  const dialog = dialogContent === null ? null : React.createElement(Portal, null, dialogContent)
 
   if (!notice || open) return React.createElement(React.Fragment, null, button, dialog)
   return React.createElement(
@@ -634,7 +656,7 @@ function SidebarWaitingEntry(props) {
       wide ? h('span', null, '等待任务') : null,
       count > 0 ? h('span', { style: S.pill }, String(count)) : null,
     ),
-    open ? h(WaitingPanel, { onClose: () => setOpen(false) }) : null,
+    open ? h(Portal, null, h(WaitingPanel, { onClose: () => setOpen(false) })) : null,
   )
 }
 
