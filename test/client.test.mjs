@@ -82,9 +82,23 @@ const ReactStub = {
 const shimPath = join(here, 'react-shim.mjs')
 writeFileSync(shimPath, 'const React = globalThis.__DSH_REACT_STUB__\nexport default React\n', 'utf8')
 globalThis.__DSH_REACT_STUB__ = ReactStub
+// react-dom 同样桩掉：createPortal 返回一个可遍历的 portal 节点，
+// 这样测试能既断言"弹窗确实 portal 到了 document.body"，又能继续在树里找文案/按钮。
+const reactDomShimPath = join(here, 'react-dom-shim.mjs')
+writeFileSync(
+  reactDomShimPath,
+  'export const createPortal = (children, container) => ({ type: "portal", props: { children, container } })\n',
+  'utf8',
+)
+// Node 里没有 DOM；给出 document.body 让 Portal 走真实分支（portal 到 body）。
+globalThis.document = { body: { nodeName: 'BODY' } }
 
 const original = readFileSync(srcEntry, 'utf8')
-const rewritten = original.replace(/^import React from 'react'$/m, 'import React from ' + JSON.stringify(pathToFileURL(shimPath).href))
+let rewritten = original.replace(/^import React from 'react'$/m, 'import React from ' + JSON.stringify(pathToFileURL(shimPath).href))
+rewritten = rewritten.replace(
+  /^import \{ createPortal \} from 'react-dom'$/m,
+  'import { createPortal } from ' + JSON.stringify(pathToFileURL(reactDomShimPath).href),
+)
 if (rewritten === original) throw new Error('未能改写 react import')
 
 const tmpEntry = join(here, '.client.under-test.mjs')
@@ -734,6 +748,51 @@ console.log('\n[12] 已是谷价时：文案不能再说「推迟」，且能成
   equal(cleared, 1, '成功后清空草稿')
   ok(findByText(view.el, '当前已是谷价，任务已登记') !== undefined, '提示文案与"已是谷价"一致')
   view.cleanup()
+}
+
+console.log('\n[13] 弹窗 portal 到 document.body（避免被 composerSeat 的 transform 捕获）')
+{
+  // 回归：已有会话（active 阶段）的输入区外层 `.composerSeat` 带
+  // `will-change: transform`，会成为 position:fixed 后代的 containing block。
+  // 弹窗若直接渲染在槽位里，`inset:0` 的遮罩只覆盖输入框一小块，弹窗错位、
+  // 页面下方被撑出大片空白，必须往下滚才能操作。修法是 portal 到 document.body。
+  const { slots } = setup([
+    ['/status', STATUS_OK],
+    ['/tasks', { body: { ok: true, tasks: [{ id: 't1', sessionId: 's1', title: '任务', targetLabel: 'T' }] } }],
+  ])
+  const composerFactory = slots.registered.find((e) => e.options.id === 'peak-scheduler').component
+  const view = mount(composerFactory, {
+    sessionId: 'session-1',
+    inputActions: { submit() {}, setDraft() {} },
+    useInput: (s) => s({ draft: '挂到 body 的弹窗' }),
+  })
+  ok(find(view.el, (node) => node.type === 'portal') === undefined, '弹窗未打开时不渲染 portal')
+  clickEl(find(view.el, (node) => node.props && node.props['data-peak-scheduler'] !== undefined))
+  await settle(() => view.el)
+  const portal = find(view.el, (node) => node.type === 'portal')
+  ok(portal !== undefined, '输入框弹窗通过 portal 渲染')
+  if (portal !== undefined) {
+    equal(portal.props.container, globalThis.document.body, 'portal 目标为 document.body')
+    const mask = find(portal, (node) => node.type === 'div' && node.props.style && node.props.style.position === 'fixed')
+    ok(mask !== undefined, 'fixed 遮罩位于 portal 内（相对视口定位）')
+    ok(findByText(portal, '峰谷调度') !== undefined, '弹窗内容随 portal 一起挂到 body')
+  }
+  ok(findByText(view.el, '峰谷调度') !== undefined, 'portal 后的弹窗文案仍可渲染')
+  view.cleanup()
+
+  // 侧边栏等待任务面板用同一套 fixed 遮罩，也一并 portal。
+  const sidebarFactory = slots.registered.find((e) => e.options.id === 'peak-scheduler-waiting').component
+  const sideView = mount(sidebarFactory, { wide: true })
+  await settle(() => sideView.el, 6)
+  ok(find(sideView.el, (node) => node.type === 'portal') === undefined, '侧边栏面板未打开时不渲染 portal')
+  clickEl(find(sideView.el, (node) => node.props && node.props['data-waiting-count'] !== undefined))
+  await settle(() => sideView.el, 6)
+  const sidePortal = find(sideView.el, (node) => node.type === 'portal')
+  ok(sidePortal !== undefined, '侧边栏等待任务面板通过 portal 渲染')
+  if (sidePortal !== undefined) {
+    equal(sidePortal.props.container, globalThis.document.body, '侧边栏面板 portal 目标为 document.body')
+  }
+  sideView.cleanup()
 }
 
 console.log('\n' + (failures === 0 ? 'ALL PASS' : failures + ' FAILED') + '  (' + checks + ' checks)')
